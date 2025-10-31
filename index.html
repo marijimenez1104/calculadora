@@ -1,0 +1,213 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>Calculadora IPv4</title>
+<style>
+  body{font-family:system-ui,Segoe UI,Roboto,Arial;max-width:980px;margin:20px auto;padding:10px;}
+  h1{margin-bottom:.2rem}
+  label{display:block;margin-top:.6rem}
+  input[type="text"]{padding:.4rem .6rem;width:320px;font-family:monospace}
+  button{margin-top:.6rem;padding:.5rem .8rem}
+  .out{margin-top:1rem;padding:1rem;border-radius:6px;background:#f7f7f7}
+  .grid{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+  pre{background:#111;color:#eee;padding:10px;border-radius:6px;overflow:auto}
+  .bin{font-family:monospace;letter-spacing:2px;padding:6px;border-radius:6px; display:inline-block}
+  .oct{display:inline-block;margin-right:6px}
+  .netbit{background:#cfe8ff;border-radius:3px;padding:1px 4px}
+  .hostbit{background:#ffd6d6;border-radius:3px;padding:1px 4px}
+  .maskbit{background:#d6ffd6;border-radius:3px;padding:1px 4px}
+  .legend{margin-top:.6rem}
+  .small{font-size:.9rem;color:#444}
+  .error{color:#8b0000}
+  table{border-collapse:collapse;width:100%}
+  td,th{padding:6px;border-bottom:1px solid #ddd;text-align:left}
+</style>
+</head>
+<body>
+<h1>Calculadora IPv4</h1>
+<p class="small">Introduce IP y máscara en formato decimal (ej: <code>192.168.0.10</code> y <code>255.255.255.0</code>).</p>
+
+<label>Dirección IPv4:
+  <input id="ip" type="text" value="192.168.0.10" />
+</label>
+<label>Mascara (dotted decimal):
+  <input id="mask" type="text" value="255.255.255.0" />
+</label>
+<button id="calc">Calcular</button>
+<button id="clear">Borrar</button>
+<div id="msg" class="small"></div>
+
+<div id="result" class="out" style="display:none">
+  <div class="grid">
+    <div>
+      <table>
+        <tr><th>IP ingresada</th><td id="r_ip"></td></tr>
+        <tr><th>Mascara</th><td id="r_mask"></td></tr>
+        <tr><th>IP de red</th><td id="r_net"></td></tr>
+        <tr><th>IP de Broadcast</th><td id="r_bcast"></td></tr>
+        <tr><th>Hosts totales</th><td id="r_total"></td></tr>
+        <tr><th>Hosts útiles</th><td id="r_usable"></td></tr>
+        <tr><th>Rango útil</th><td id="r_range"></td></tr>
+        <tr><th>Clase</th><td id="r_class"></td></tr>
+        <tr><th>Público / Privado</th><td id="r_scope"></td></tr>
+        <tr><th>Máscara CIDR</th><td id="r_cidr"></td></tr>
+      </table>
+    </div>
+    <div>
+      <div>
+        <strong>En Binario</strong>
+        <div class="legend small">Bits marcados: <span style="background:#cfe8ff;padding:2px 6px;border-radius:4px">Porción red</span> <span style="background:#ffd6d6;padding:2px 6px;border-radius:4px;margin-left:6px">Porción host</span> <span style="background:#d6ffd6;padding:2px 6px;border-radius:4px;margin-left:6px">Bits de máscara (1)</span></div>
+        <div id="binview" style="margin-top:.6rem"></div>
+      </div>
+    </div>
+  </div>
+  <div style="margin-top:1rem">
+    <strong>Detalles y notas:</strong>
+    <div id="notes" class="small"></div>
+  </div>
+</div>
+
+<script>
+/* Funciones */
+function ipToInt(ip){
+  const parts = ip.trim().split('.');
+  if(parts.length!==4) throw 'Formato IP errado';
+  let n=0;
+  for(let i=0;i<4;i++){
+    const p = Number(parts[i]);
+    if(Number.isNaN(p) || p<0||p>255) throw 'Octeto fuera de rango: '+parts[i];
+    n = (n<<8) + p;
+  }
+  return n >>> 0;
+}
+function intToIp(int){
+  return [(int>>>24)&255, (int>>>16)&255, (int>>>8)&255, int&255].join('.');
+}
+function countOnes(n){
+  let c=0;
+  for(;n; n &= n-1) c++;
+  return c;
+}
+function bits32(n){ return n.toString(2).padStart(32,'0'); }
+
+/* cálculo principal */
+document.getElementById('calc').addEventListener('click', ()=>{
+  const ipStr = document.getElementById('ip').value.trim();
+  const maskStr = document.getElementById('mask').value.trim();
+  const msg = document.getElementById('msg'); msg.textContent=''; msg.className='small';
+  const res = document.getElementById('result'); res.style.display='none';
+  try{
+    const ip = ipToInt(ipStr);
+    const mask = ipToInt(maskStr);
+    
+    // Validar mascaras
+    const maskBits = bits32(mask);
+    if(!/^1*0*$/.test(maskBits)) throw 'La máscara no es continua (ej: 255.255.255.0)';
+    const cidr = countOnes(mask);
+    const hostBits = 32 - cidr;
+    const network = (ip & mask) >>> 0;
+    const broadcast = (network | (~mask)) >>> 0;
+    
+    // total
+    const totalAddrs = (hostBits===32) ? 0 : (hostBits===0 ? 1 : (1<<hostBits) >>> 0);
+    let usable = 0;
+    let rangeText = '-';
+    if(hostBits===0){
+      usable = 1;
+      rangeText = intToIp(network) + ' - ' + intToIp(network);
+    } else if(hostBits===1){
+      usable = 0;
+      rangeText = 'No hay hosts útiles (subred /31)';
+    } else {
+      usable = (1<<hostBits) - 2;
+      const first = (network + 1) >>> 0;
+      const last = (broadcast - 1) >>> 0;
+      rangeText = intToIp(first) + ' - ' + intToIp(last);
+    }
+
+    // Clase de la IP
+    const firstOctet = (ip >>> 24) & 0xff;
+    let cl = 'Desconocida';
+    if(firstOctet<=127) cl='A';
+    else if(firstOctet<=191) cl='B';
+    else if(firstOctet<=223) cl='C';
+    else if(firstOctet<=239) cl='D (multicast)';
+    else cl='E (experimental)';
+
+    // Publica / Privada
+    const first = (ip>>>24)&0xff;
+    const second = (ip>>>16)&0xff;
+    let scope = 'Pública';
+    
+    // Rangos
+    if(first===10) scope='Privada (10.0.0.0/8)';
+    else if(first===172 && (second>=16 && second<=31)) scope='Privada (172.16.0.0/12)';
+    else if(first===192 && second===168) scope='Privada (192.168.0.0/16)';
+    else if(first===169 && second===254) scope='Link-local (169.254.0.0/16)';
+    
+    // Interfaz Gráfica
+    document.getElementById('r_ip').textContent = ipStr;
+    document.getElementById('r_mask').textContent = maskStr;
+    document.getElementById('r_net').textContent = intToIp(network);
+    document.getElementById('r_bcast').textContent = intToIp(broadcast);
+    document.getElementById('r_total').textContent = (hostBits===32? 'N/A' : totalAddrs);
+    document.getElementById('r_usable').textContent = usable;
+    document.getElementById('r_range').textContent = rangeText;
+    document.getElementById('r_class').textContent = cl;
+    document.getElementById('r_scope').textContent = scope;
+    document.getElementById('r_cidr').textContent = '/'+cidr;
+
+    // Vista en binario
+    const ipBin = bits32(ip);
+    const maskBin = bits32(mask);
+    const netBin = bits32(network);
+    const bcastBin = bits32(broadcast);
+    // Mostrar cuatro octetos
+    let binhtml = '';
+    for(let oct=0;oct<4;oct++){
+      const start = oct*8;
+      const segment = ipBin.slice(start, start+8);
+      let seghtml = '<span class="oct">';
+      for(let i=0;i<8;i++){
+        const pos = start + i;
+        const bit = segment[i];
+        if(maskBin[pos]==='1'){
+          seghtml += `<span class="maskbit">${bit}</span>`;
+        } else {
+          seghtml += `<span class="hostbit">${bit}</span>`;
+        }
+        if(i===3) seghtml += ''; 
+      }
+      seghtml += '</span>';
+      binhtml += seghtml;
+    }
+    const netPortion = '<div style="margin-top:8px"><small>Porción red: primeros '+cidr+' bits. Porción host: últimos '+hostBits+' bits.</small></div>';
+    document.getElementById('binview').innerHTML = `<div class="bin">${binhtml}</div>${netPortion}`;
+
+    const notes = [];
+    if(hostBits===0){
+      notes.push('Mascara /32: subred con una sola dirección (normalmente asignada a un host).');
+    } else if(hostBits===1){
+      notes.push('Mascara /31: tradicionalmente no tiene hosts útiles (0). En enlaces punto-a-punto puede usarse para asignar 2 direcciones.');
+    } else {
+      notes.push('Hosts útiles = 2^hostBits - 2 (se restan network y broadcast).');
+    }
+    
+    res.style.display='block';
+  }catch(e){
+    msg.textContent = 'Error: '+e;
+    msg.className='error';
+  }
+});
+
+document.getElementById('clear').addEventListener('click', ()=>{
+  document.getElementById('ip').value='';
+  document.getElementById('mask').value='';
+  document.getElementById('result').style.display='none';
+  document.getElementById('msg').textContent='';
+});
+</script>
+</body>
+</html>
